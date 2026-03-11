@@ -18,6 +18,9 @@ Because the code is so simple, it is very easy to hack to your needs, train new 
 
 ## install
 
+(This file has been taken from
+[this](https://github.com/karpathy/nanoGPT/pull/688) PR).
+
 Install `uv` for your system or distribution, see: https://docs.astral.sh/uv/getting-started/installation/ 
 
 ```
