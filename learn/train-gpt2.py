@@ -113,8 +113,11 @@ class GPT(nn.Module):
         ))
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
         # unembedding layer/block
+        
+        # weight sharing scheme
+        self.transformer.wte.weight = self.lm_head.weight
     
-    def forward(self, idx):
+    def forward(self, idx, targets=None):
         # idx is the list of token indices in the vocab
         B, T = idx.size()
         assert T <= self.config.block_size
@@ -129,7 +132,22 @@ class GPT(nn.Module):
         
         x = self.transformer.ln_f(x)
         logits = self.lm_head(x) # (B, T, vocab_size)
-        return logits
+        
+        loss = None
+        if targets is not None:
+            # logits[-1, logits.size(-1)] flattens out all tokens 
+            # (B*T) x vocab_size, targets is (B*T)
+            # this does softmax inside
+            # see that targets is a vector of indices but logits is a
+            # distribution that is converted into probabilities for each token
+            # in the vocabulary
+            # essentially this is a token wise loss over each example and batch
+            
+            loss = F.cross_entropy(
+                logits.view(-1, logits.size(-1)), targets.view(-1)
+            )        
+        
+        return logits, loss
     
     @classmethod
     def from_pretrained(cls, model_type, override_args=None):
@@ -187,8 +205,63 @@ class GPT(nn.Module):
                     sd[k].copy_(sd_hf[k])
 
         return model
+
+#-----------------------------------------------------------------
+import tiktoken
+
+
     
 #-----------------------------------------------------------------
+## data preprocessing and loading for pretraining ##
+
+torch.manual_seed(42)
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+import tiktoken
+enc = tiktoken.get_encoding('gpt2')
+
+with open('input.txt', 'r') as f:
+    text = f.read()
+data = text[:1000] # first 1000 characters
+
+tokens = enc.encode(data)
+B, T = 4, 32
+buf = torch.tensor(tokens[:B*T + 1])
+buf = buf.to(device)
+x = buf[:-1].view(B,T)
+y = buf[1:].view(B,T)
+
+# get logits
+model = GPT(GPTConfig())
+print("number of parameters:", int(sum(p.numel() for p in model.parameters() if p.requires_grad)/1e6), "M")
+model.to(device)
+# logits, loss = model(x, y) # B, T, vocab_size
+
+# single mini-batch so we would expect the model to overfit or memorize this
+
+# optimize!
+optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+for i in range(50):
+    optimizer.zero_grad()
+    logits, loss = model(x, y)
+    loss.backward()
+    optimizer.step()
+    print(f"step {i}, loss: {loss.item()}")
+
+import sys; sys.exit(0)
+
+# we want our output logits/probabilities initially to be roughly uniform
+# over the vocabulary so that we are not favouring any of the particular tokens
+print(loss)
+print(loss.detach().item())
+
+# we expect -ln(1/vocab_size) at initialization
+print("random init loss:", -math.log(50257))
+
+
+    
+#-----------------------------------------------------------------
+## testing by loading available weights from huggingface ##
 num_return_sequences = 5
 max_length = 30
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
