@@ -79,7 +79,7 @@ class MLP(nn.Module):
         self.c_fc = nn.Linear(config.n_embd, 4 * config.n_embd)
         self.gelu = nn.GELU(approximate='tanh')
         self.c_proj = nn.Linear(4 * config.n_embd, config.n_embd)
-        # self.c_proj.NANOGPT_SCALE_INIT = 1 ?
+        self.c_proj.NANOGPT_SCALE_INIT = 1
 
     def forward(self, x):
         x = self.c_fc(x)
@@ -122,8 +122,8 @@ class GPT(nn.Module):
         self.apply(self._init_weights)
         
     def _init_weights(self, module):
+        std = 0.02
         if isinstance(module, nn.Linear):
-            std = 0.02
             if hasattr(module, 'NANOGPT_SCALE_INIT'):
                 # 2 * n_layer number of residual addition
                 # hence dividing by its sqrt to control the std 
@@ -226,9 +226,73 @@ class GPT(nn.Module):
         return model
 
 #-----------------------------------------------------------------
+## more formal dataloader
+
 import tiktoken
 
+class DataLoaderLite:
+    def __init__(self, B, T):
+        self.B = B
+        self.T = T
+        
+        # load the data file convert to tokens and store
+        with open("input.txt", 'r') as f:
+            text = f.read()
+        
+        enc = tiktoken.get_encoding('gpt2')
+        tokens = enc.encode(text)
+        self.tokens = torch.tensor(tokens)
+        
+        print(f"loaded {len(self.tokens)} tokens")
+        print(f"1 epoch = {len(self.tokens) // (B * T)} batches")
+        
+        # state of the loader
+        self.current_position = 0
+        
+    def next_batch(self):
+        B, T = self.B, self.T
+        i = self.current_position
+        buf = self.tokens[i : i + B*T + 1]
+        x = buf[:-1].view(B, T) # inputs
+        y = buf[1:].view(B, T) # targets
+        
+        self.current_position += B*T
+        
+        # out of bounds handlling by reset to beginning of the text
+        if self.current_position + (B*T + 1) > len(self.tokens):
+            self.current_position = 0
+        
+        return x, y
 
+#----------------------------------------------------------------
+## training
+
+model = GPT(GPTConfig())
+print("number of parameters:", int(sum(p.numel() for p in model.parameters() if p.requires_grad)/1e6), "M") # 124 M model
+# without the weight tying scheme this becomes 163 M
+
+torch.manual_seed(1337)
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+model.to(device)
+
+dataloader = DataLoaderLite(B = 4, T = 32)
+# dataloader = DataLoaderLite(B = 16, T = 1024) # GPT2 config
+
+# optimize!
+optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+for i in range(50):
+    optimizer.zero_grad(set_to_none=True)
+    x, y = dataloader.next_batch()
+    x = x.to(device)
+    y = y.to(device)
+    logits, loss = model(x, y)
+    # import code; code.interact(local=locals())
+    loss.backward()
+    optimizer.step()
+    print(f"step {i}, loss: {loss.item()}")
+
+import sys; sys.exit(0)
     
 #-----------------------------------------------------------------
 ## data preprocessing and loading for pretraining ##
