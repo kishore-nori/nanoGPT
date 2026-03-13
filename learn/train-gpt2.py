@@ -267,6 +267,10 @@ class DataLoaderLite:
 #----------------------------------------------------------------
 ## training
 
+import time
+
+torch.set_float32_matmul_precision('high') # 'high' for TF32
+
 model = GPT(GPTConfig())
 print("number of parameters:", int(sum(p.numel() for p in model.parameters() if p.requires_grad)/1e6), "M") # 124 M model
 # without the weight tying scheme this becomes 163 M
@@ -275,6 +279,7 @@ torch.manual_seed(1337)
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
 model.to(device)
+model = torch.compile(model)
 
 dataloader = DataLoaderLite(B = 4, T = 32)
 # dataloader = DataLoaderLite(B = 16, T = 1024) # GPT2 config
@@ -282,6 +287,7 @@ dataloader = DataLoaderLite(B = 4, T = 32)
 # optimize!
 optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
 for i in range(50):
+    t0 = time.time()
     optimizer.zero_grad(set_to_none=True)
     x, y = dataloader.next_batch()
     x = x.to(device)
@@ -290,7 +296,11 @@ for i in range(50):
     # import code; code.interact(local=locals())
     loss.backward()
     optimizer.step()
-    print(f"step {i}, loss: {loss.item()}")
+    # torch.cuda.synchronize() # nvidia-smi
+    t1 = time.time()
+    dt = (t1 - t0) * 1000 # time in ms
+    tokens_per_sec = (dataloader.B * dataloader.T) / (t1 - t0)
+    print(f"step {i}, loss: {loss.item()}, dt: {dt:.2f}ms, tok/sec: {tokens_per_sec:.2f}")
 
 import sys; sys.exit(0)
     
