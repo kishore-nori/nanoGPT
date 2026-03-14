@@ -56,14 +56,17 @@ class CausalSelfAttention(nn.Module):
         k = k.view(B, T, self.n_head, self.head_size).transpose(1,2)
         v = v.view(B, T, self.n_head, self.head_size).transpose(1,2)
         
-        # (B, nh, T, T)
-        attn = (q @ k.transpose(-2, -1))/math.sqrt(q.size(-1))
+        # (B, nh, T, T) attention
+        # attn = (q @ k.transpose(-2, -1))/math.sqrt(q.size(-1))
         
-        attn = attn.masked_fill(self.bias[:,:,:T,:T] == 0, float('-inf'))
-        attn = F.softmax(attn, dim=-1)
-        attn = self.attn_dropout(attn)
+        # attn = attn.masked_fill(self.bias[:,:,:T,:T] == 0, float('-inf'))
+        # attn = F.softmax(attn, dim=-1)
+        # attn = self.attn_dropout(attn)
         
-        y = attn @ v # (B, nh, T, hs)
+        # y = attn @ v # (B, nh, T, hs)
+        
+        # flash attention
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         
         # collecting/concatenating the outputs from all heads for each token
         y = y.transpose(1,2).contiguous().view(B,T,C)
@@ -269,21 +272,30 @@ class DataLoaderLite:
 
 import time
 
+# performance
 torch.set_float32_matmul_precision('high') # 'high' for TF32
 
-model = GPT(GPTConfig())
+model = GPT(GPTConfig(vocab_size=50304))
 print("number of parameters:", int(sum(p.numel() for p in model.parameters() if p.requires_grad)/1e6), "M") # 124 M model
 # without the weight tying scheme this becomes 163 M
 
+# import code; code.interact(local=locals())
+
 torch.manual_seed(1337)
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
+if torch.cuda.is_available():
+    torch.cuda.manual_seed(1337)
 
+# performance
 model.to(device)
 model = torch.compile(model)
 
-dataloader = DataLoaderLite(B = 4, T = 32)
-# dataloader = DataLoaderLite(B = 16, T = 1024) # GPT2 config
+# dataloader = DataLoaderLite(B = 4, T = 32)
+dataloader = DataLoaderLite(B = 16, T = 1024) # GPT2 config
+print(f"number of unique tokens: {len(torch.unique(dataloader.tokens))}/{50304} and with a total of {len(dataloader.tokens)} in the dataset")
+# import sys; sys.exit(0)
 
+# watch -n 0.1 nvidia-smi
 # optimize!
 optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
 for i in range(50):
@@ -292,11 +304,13 @@ for i in range(50):
     x, y = dataloader.next_batch()
     x = x.to(device)
     y = y.to(device)
-    logits, loss = model(x, y)
+    # performance, mixed precision with bfloat16
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        logits, loss = model(x, y)
     # import code; code.interact(local=locals())
     loss.backward()
     optimizer.step()
-    # torch.cuda.synchronize() # nvidia-smi
+    torch.cuda.synchronize() # nvidia-smi
     t1 = time.time()
     dt = (t1 - t0) * 1000 # time in ms
     tokens_per_sec = (dataloader.B * dataloader.T) / (t1 - t0)
