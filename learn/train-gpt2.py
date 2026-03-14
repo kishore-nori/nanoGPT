@@ -307,7 +307,13 @@ if torch.cuda.is_available():
 
 # performance
 model.to(device)
-model = torch.compile(model)
+torch.compile(model)
+# model = torch.compile(model)
+# throws cuda_utils.c:7:10: fatal error: Python.h: No such file or directory
+# include <Python.h>
+#          ^~~~~~~~~~
+# compilation terminated.
+
 
 # dataloader = DataLoaderLite(B = 4, T = 32)
 dataloader = DataLoaderLite(B = 16, T = 1024) # GPT2 config
@@ -322,11 +328,13 @@ optimizer = torch.optim.AdamW(
 
 for i in range(50):
     t0 = time.time()
-    optimizer.zero_grad(set_to_none=True)
     x, y = dataloader.next_batch()
-    x = x.to(device)
-    y = y.to(device)
+    x, y = x.to(device), y.to(device)
     # performance, mixed precision with bfloat16
+    optimizer.zero_grad()
+    # optimizer.zero_grad(set_to_none=True)
+    # logits, loss = model(x, y)
+    
     with torch.autocast(device_type=device, dtype=torch.bfloat16):
         logits, loss = model(x, y)
     # import code; code.interact(local=locals())
