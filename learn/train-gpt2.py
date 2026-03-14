@@ -231,7 +231,23 @@ class GPT(nn.Module):
 #-----------------------------------------------------------------
 ## more formal dataloader
 
+import os
 import tiktoken
+
+# # 1. Define a specific directory for the cache
+# cache_dir = "./tiktoken_cache"
+# os.makedirs(cache_dir, exist_ok=True)
+
+# # 2. Set the environment variable BEFORE importing/using the encoding
+# os.environ["TIKTOKEN_CACHE_DIR"] = cache_dir
+
+# # 3. Request the encoding. This will download the files and save them to your cache_dir.
+# enc = tiktoken.get_encoding('gpt2')
+
+# print(f"Files downloaded and cached successfully in: {os.path.abspath(cache_dir)}")
+
+# import sys; sys.exit(0)
+os.environ["TIKTOKEN_CACHE_DIR"] = "./tiktoken_cache"
 
 class DataLoaderLite:
     def __init__(self, B, T):
@@ -267,6 +283,9 @@ class DataLoaderLite:
         
         return x, y
 
+# dataloader = DataLoaderLite(B = 4, T = 32)
+# print(dataloader.tokens.shape)
+# import sys; sys.exit(0)
 #----------------------------------------------------------------
 ## training
 
@@ -297,7 +316,10 @@ print(f"number of unique tokens: {len(torch.unique(dataloader.tokens))}/{50304} 
 
 # watch -n 0.1 nvidia-smi
 # optimize!
-optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+optimizer = torch.optim.AdamW(
+    model.parameters(), lr=3e-4, betas=(0.9,0.95), eps=1e-8
+)
+
 for i in range(50):
     t0 = time.time()
     optimizer.zero_grad(set_to_none=True)
@@ -309,12 +331,15 @@ for i in range(50):
         logits, loss = model(x, y)
     # import code; code.interact(local=locals())
     loss.backward()
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0, norm_type=2)
+    # https://stackoverflow.com/questions/76838254/an-example-of-how-pytorch-clip-grad-norm-works
+    
     optimizer.step()
     torch.cuda.synchronize() # nvidia-smi
     t1 = time.time()
     dt = (t1 - t0) * 1000 # time in ms
     tokens_per_sec = (dataloader.B * dataloader.T) / (t1 - t0)
-    print(f"step {i}, loss: {loss.item()}, dt: {dt:.2f}ms, tok/sec: {tokens_per_sec:.2f}")
+    print(f"step {i:4d} | loss: {loss.item():.6f} | norm: {norm:.4f} | dt: {dt:.2f}ms | tok/sec: {tokens_per_sec:.2f}")
 
 import sys; sys.exit(0)
     
